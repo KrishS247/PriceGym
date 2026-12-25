@@ -366,8 +366,9 @@ def simulate_flash_sale(
         cooldown_seconds=30,
     )
 
+handler: Any = None
 try:
-    from mangum import Mangum
+    from mangum import Mangum  # type: ignore[import-untyped]
 
     handler = Mangum(app, lifespan="auto")
 except ImportError:
