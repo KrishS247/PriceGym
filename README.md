@@ -126,21 +126,50 @@ PriceGym/
 │       │   ├── __init__.py
 │       │   ├── demand.py      # Elasticity, seasonality, competitor & shock math
 │       │   └── metrics.py     # Margin lift, sell-through, volatility, latency helpers
-│       └── api/
+│       ├── api/
+│       │   ├── __init__.py
+│       │   ├── app.py         # FastAPI + ONNX Runtime + Mangum AWS Lambda handler
+│       │   └── schemas.py     # Pydantic v2 request/response models
+│       ├── shopify/
+│       │   ├── __init__.py
+│       │   ├── client.py      # Shopify Admin GraphQL client (SSM + local demo fallback)
+│       │   ├── guardrails.py  # Shadow mode, min-margin floor, max daily swing clamp
+│       │   └── repricer.py    # Closed-loop repricing job + EventBridge Lambda entrypoint
+│       └── storage/
 │           ├── __init__.py
-│           └── app.py         # FastAPI + ONNX Runtime real-time pricing endpoint
+│           └── store.py       # DynamoDB single-table client + local in-memory fallback
+├── frontend/                  # Vite + React + TypeScript + Tailwind v4 + Apache ECharts
+│   ├── src/
+│   │   ├── api/client.ts      # Typed API client pointing to VITE_API_BASE_URL
+│   │   ├── components/
+│   │   │   ├── EChart.tsx     # Responsive Apache ECharts React wrapper
+│   │   │   ├── SandboxTab.tsx # Live ONNX inference sliders + latency/model telemetry
+│   │   │   ├── SimulatorTab.tsx # Custom 90-day SKU backtest + interactive ECharts
+│   │   │   └── ShopifyTab.tsx # Live/demo store catalog, guardrails UI, flash sale & audit log
+│   │   └── App.tsx
+│   └── package.json
+├── infra/                     # Terraform IaC (S3, CloudFront, ECR, Lambda, API GW, DynamoDB, EventBridge)
+│   ├── main.tf
+│   ├── variables.tf
+│   └── outputs.tf
 ├── scripts/
 │   ├── train.py               # CLI training entrypoint (supports PPO and SAC)
 │   ├── evaluate.py            # Holdout evaluation (500 episodes) + chart generation
-│   └── export_onnx.py         # Export trained SB3 policy to ONNX + parity & latency test
+│   ├── export_onnx.py         # Export trained SB3 policy to ONNX + parity & latency test
+│   └── deploy.ps1             # Windows PowerShell script for end-to-end AWS deployment
 ├── tests/
 │   ├── test_env.py            # Gymnasium check_env() + unit/edge-case tests
-│   └── test_api.py            # FastAPI endpoint tests
+│   ├── test_api.py            # FastAPI + Mangum + /simulate + Shopify endpoint tests
+│   ├── test_shopify.py        # Guardrails, GraphQL client, repricer & Lambda tests
+│   └── test_storage.py        # DynamoDB/in-memory store & rate-limiter tests
+├── .github/workflows/ci.yml   # GitHub Actions: pytest + ONNX parity + frontend build
 ├── artifacts/
 │   ├── .gitkeep
 │   └── plots/                 # Saved PNG evaluation charts
+├── Dockerfile.lambda          # Slim Python 3.11 AWS Lambda container (no PyTorch)
+├── .env.example               # Secret-safe environment variables template
 ├── .gitignore
-├── pyproject.toml             # Editable package config (src layout) + dependencies
+├── pyproject.toml             # Editable package config (src layout) + extras [train,cloud,dev]
 └── README.md                  # Architecture, setup, benchmark tables, and charts
 ```
 
@@ -232,5 +261,58 @@ Export the validated policy to ONNX (`python scripts/export_onnx.py`) and start 
    - Send the state payload to `POST /predict-price` and push the returned `recommended_price` back to your storefront's Product Variant API.
 2. **High-Throughput Real-Time Catalog Scoring:**
    - With a median CPU inference latency of **0.0183 ms (18.3 µs)**, a single lightweight worker can score **50,000+ SKUs per second**, enabling real-time price updates across large retail catalogs or flash-sale marketplaces with zero noticeable latency overhead.
+
+---
+
+## 7. Full-Stack Web Dashboard & AWS Serverless Architecture
+
+PriceGym includes a standalone **React + TypeScript + Apache ECharts** dashboard (`frontend/`), a closed-loop **Shopify Admin GraphQL** integration with production safety guardrails, and a near-\$0/month **scale-to-zero AWS serverless stack** provisioned via **Terraform** (`infra/`).
+
+```mermaid
+flowchart LR
+    User["Merchant / Browser"] -->|HTTPS| CF["CloudFront CDN (OAC)"]
+    CF --> S3Web["S3 Frontend Bucket (React + ECharts)"]
+    User -->|REST API| APIGW["API Gateway HTTP API (Throttled)"]
+    APIGW --> LambdaAPI["AWS Lambda: FastAPI + ONNX Runtime (ECR)"]
+    EB["EventBridge Scheduler (Daily)"] --> LambdaJob["AWS Lambda: Automated Repricer (ECR)"]
+    LambdaAPI --> S3Mod["S3 Model Registry (policy.onnx)"]
+    LambdaJob --> S3Mod
+    LambdaAPI <--> DDB["DynamoDB (pricegym_state)"]
+    LambdaJob <--> DDB
+    LambdaAPI <--> SSM["SSM Parameter Store (/pricegym/shopify/*)"]
+    LambdaJob <--> SSM
+    LambdaAPI <--> Shopify["Shopify Admin GraphQL API"]
+    LambdaJob <--> Shopify
+```
+
+### Interactive Dashboard (`frontend/`)
+- **Live Inference Sandbox:** Real-time debounced sliders for inventory, days remaining, previous price, competitor price, and 7-day sales velocity with one-click market presets, a price positioning bar, and live ONNX CPU vs. API round-trip latency telemetry.
+- **Custom 90-Day Simulator:** Editable SKU economics form calling `POST /simulate` (<50 ms) with KPI lift cards and two interactive Apache ECharts panels (Cumulative Gross Margin and dual-axis Price Trajectory & Inventory Drawdown).
+- **Shopify Store & Guardrails:** Connected catalog (live Shopify Dev Store or automatic safe Demo Mode), **Shadow Mode** toggle, minimum-margin floor & max daily price swing circuit breakers, rate-limited **Simulate Flash Sale (-15 units)** trigger, and a live DynamoDB repricing audit ledger.
+
+### Run Locally (Full Stack)
+```powershell
+# Terminal 1 — FastAPI + ONNX backend (port 8000)
+python -m uvicorn price_gym.api.app:app --reload --port 8000
+
+# Terminal 2 — React + Vite dashboard (port 5173)
+cd frontend
+npm.cmd install
+npm.cmd run dev
+```
+
+### Deploy to AWS (Terraform + Docker Lambda)
+1. Configure your AWS CLI (`aws configure`) and ensure Docker Desktop is running.
+2. *(Optional)* Store your Shopify Dev Store credentials securely in **AWS SSM Parameter Store** (never commit tokens to Git):
+   ```powershell
+   aws ssm put-parameter --name "/pricegym/shopify/store_domain" --value "your-store.myshopify.com" --type SecureString --overwrite
+   aws ssm put-parameter --name "/pricegym/shopify/admin_token" --value "shpat_YOUR_TOKEN" --type SecureString --overwrite
+   ```
+3. Run the end-to-end PowerShell deployment script:
+   ```powershell
+   .\scripts\deploy.ps1
+   ```
+   This bootstraps ECR, builds and pushes `Dockerfile.lambda` (`--provenance=false`), provisions all AWS resources with Terraform, uploads `policy.onnx` to the S3 Model Registry, builds `frontend/` wired to the live API Gateway URL, and deploys it to S3 + CloudFront.
+
 
 

@@ -140,7 +140,9 @@ class ONNXPricingService:
                 detail=f"ONNX policy not found at {self.model_path}. Run scripts/export_onnx.py first.",
             )
         batch = np.asarray(obs, dtype=np.float32).reshape(1, 7)
-        action_out = self.session.run(["action"], {"obs": batch})[0]
+        action_out = np.asarray(
+            self.session.run(["action"], {"obs": batch})[0], dtype=np.float32
+        )
         return np.clip(action_out[0], -1.0, 1.0).astype(np.float32)
 
     def predict_price(self, req: PricingRequest) -> PricingResponse:
@@ -155,7 +157,9 @@ class ONNXPricingService:
 
         t0 = time.perf_counter()
         obs = self.build_observation(req)
-        action_out = self.session.run(["action"], {"obs": obs})[0]
+        action_out = np.asarray(
+            self.session.run(["action"], {"obs": obs})[0], dtype=np.float32
+        )
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
         raw_act = float(np.clip(action_out[0, 0], -1.0, 1.0))
