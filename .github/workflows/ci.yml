@@ -23,18 +23,36 @@ jobs:
         run: pytest tests/
       - name: Verify ONNX export & numerical parity
         run: |
-          python -c "
-          import numpy as np, onnxruntime as ort, torch, torch.nn as nn
-          m = nn.Sequential(nn.Linear(7, 32), nn.ReLU(), nn.Linear(32, 1), nn.Tanh()).eval()
+          python - << 'EOF'
+          import pathlib
+          import tempfile
+          import numpy as np
+          import onnxruntime as ort
+          import torch
+          import torch.nn as nn
+
+          model = nn.Sequential(
+              nn.Linear(7, 32), nn.ReLU(), nn.Linear(32, 1), nn.Tanh()
+          ).eval()
           x = torch.randn(16, 7, dtype=torch.float32)
-          torch.onnx.export(m, (x[:1],), 'ci_parity.onnx', input_names=['obs'], output_names=['action'], dynamic_axes={'obs': {0: 'b'}, 'action': {0: 'b'}}, opset_version=17, dynamo=False)
-          sess = ort.InferenceSession('ci_parity.onnx', providers=['CPUExecutionProvider'])
+          onnx_path = str(pathlib.Path(tempfile.gettempdir()) / "ci_parity.onnx")
+          torch.onnx.export(
+              model,
+              (x[:1],),
+              onnx_path,
+              input_names=["obs"],
+              output_names=["action"],
+              dynamic_axes={"obs": {0: "batch"}, "action": {0: "batch"}},
+              opset_version=17,
+              dynamo=False,
+          )
+          sess = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
           with torch.no_grad():
-              pt_out = m(x).numpy()
-          ort_out = sess.run(['action'], {'obs': x.numpy()})[0]
-          assert np.allclose(pt_out, ort_out, atol=1e-5), 'ONNX parity mismatch'
-          print('CI ONNX parity OK (max diff:', float(np.max(np.abs(pt_out - ort_out))), ')')
-          "
+              pt_out = model(x).numpy()
+          ort_out = sess.run(["action"], {"obs": x.numpy()})[0]
+          assert np.allclose(pt_out, ort_out, atol=1e-5), "ONNX parity mismatch"
+          print("CI ONNX parity OK (max diff:", float(np.max(np.abs(pt_out - ort_out))), ")")
+          EOF
 
   frontend-build:
     runs-on: ubuntu-latest

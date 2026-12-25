@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any, Literal
 
 import httpx
@@ -148,36 +149,52 @@ class ShopifyClient:
         self,
         store_domain: str | None = None,
         admin_token: str | None = None,
+        client_id: str | None = None,
+        client_secret: str | None = None,
         api_version: str | None = None,
         http_client: httpx.Client | None = None,
     ) -> None:
         self.api_version = api_version or os.environ.get("SHOPIFY_API_VERSION", "2025-01")
         self._http_client = http_client
         self._demo_products: list[ShopifyProduct] = _default_demo_products()
+        self._token_expires_at: float = 0.0
 
         domain = store_domain if store_domain is not None else os.environ.get("SHOPIFY_STORE_DOMAIN", "")
         token = admin_token if admin_token is not None else os.environ.get("SHOPIFY_ADMIN_TOKEN", "")
+        cid = client_id if client_id is not None else os.environ.get("SHOPIFY_CLIENT_ID", "")
+        csec = client_secret if client_secret is not None else os.environ.get("SHOPIFY_CLIENT_SECRET", "")
 
         # Fall back to AWS SSM Parameter Store when running inside AWS Lambda
         in_aws = bool(os.environ.get("AWS_LAMBDA_FUNCTION_NAME") or os.environ.get("USE_AWS_SSM"))
-        if in_aws and (domain in _PLACEHOLDER_DOMAINS or token in _PLACEHOLDER_TOKENS):
+        if in_aws:
             region = os.environ.get("AWS_REGION", "us-east-1")
-            ssm_domain = _load_ssm_parameter("/pricegym/shopify/store_domain", region)
-            ssm_token = _load_ssm_parameter("/pricegym/shopify/admin_token", region)
-            domain = ssm_domain or domain
-            token = ssm_token or token
+            if domain in _PLACEHOLDER_DOMAINS:
+                domain = _load_ssm_parameter("/pricegym/shopify/store_domain", region) or domain
+            if token in _PLACEHOLDER_TOKENS and not (cid and csec):
+                token = _load_ssm_parameter("/pricegym/shopify/admin_token", region) or token
+                cid = _load_ssm_parameter("/pricegym/shopify/client_id", region) or cid
+                csec = _load_ssm_parameter("/pricegym/shopify/client_secret", region) or csec
 
         domain = domain.strip().removeprefix("https://").removeprefix("http://").rstrip("/")
         token = token.strip()
+        cid = cid.strip()
+        csec = csec.strip()
 
-        if domain in _PLACEHOLDER_DOMAINS or token in _PLACEHOLDER_TOKENS:
+        has_static_token = token not in _PLACEHOLDER_TOKENS
+        has_client_creds = bool(cid and csec)
+
+        if domain in _PLACEHOLDER_DOMAINS or not (has_static_token or has_client_creds):
             self.store_domain: str | None = None
             self.admin_token: str | None = None
+            self.client_id: str | None = None
+            self.client_secret: str | None = None
             self.mode: Literal["live", "demo"] = "demo"
             logger.info("Shopify credentials not configured; running in safe demo mode.")
         else:
             self.store_domain = domain
-            self.admin_token = token
+            self.admin_token = token if has_static_token else None
+            self.client_id = cid if has_client_creds else None
+            self.client_secret = csec if has_client_creds else None
             self.mode = "live"
 
     @property
@@ -186,13 +203,45 @@ class ShopifyClient:
             raise RuntimeError("Shopify store_domain is not configured.")
         return f"https://{self.store_domain}/admin/api/{self.api_version}/graphql.json"
 
+    def _get_access_token(self) -> str:
+        """Return a valid Admin API token, exchanging client_credentials if needed."""
+        if self.admin_token and (
+            not self.client_id or time.time() < self._token_expires_at - 60.0
+        ):
+            return self.admin_token
+
+        if not (self.store_domain and self.client_id and self.client_secret):
+            raise RuntimeError("No valid Shopify Admin token or Client Credentials configured.")
+
+        oauth_url = f"https://{self.store_domain}/admin/oauth/access_token"
+        payload = {
+            "client_id": self.client_id,
+            "client_secret": self.client_secret,
+            "grant_type": "client_credentials",
+        }
+        if self._http_client is not None:
+            resp = self._http_client.post(oauth_url, json=payload)
+        else:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(oauth_url, json=payload)
+
+        resp.raise_for_status()
+        body = resp.json()
+        access_token = str(body["access_token"])
+        expires_in = float(body.get("expires_in", 86400))
+        self.admin_token = access_token
+        self._token_expires_at = time.time() + expires_in
+        logger.info("Obtained Shopify Admin API token via client_credentials (expires_in=%.0fs).", expires_in)
+        return access_token
+
     def _post_graphql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
         """Execute an authenticated Shopify Admin GraphQL request."""
-        if not self.admin_token or not self.store_domain:
+        if not self.store_domain or self.mode != "live":
             raise RuntimeError("Cannot call Shopify GraphQL API in demo mode.")
 
+        token = self._get_access_token()
         headers = {
-            "X-Shopify-Access-Token": self.admin_token,
+            "X-Shopify-Access-Token": token,
             "Content-Type": "application/json",
         }
         payload: dict[str, Any] = {"query": query}

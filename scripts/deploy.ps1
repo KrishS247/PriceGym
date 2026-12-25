@@ -2,7 +2,7 @@
 # Prerequisites: aws configure (logged in), Docker Desktop running, Terraform & Node.js installed
 $ErrorActionPreference = "Stop"
 
-$Region = "us-east-1"
+$Region = "us-east-2"
 $RootDir = Split-Path -Parent $PSScriptRoot
 $InfraDir = Join-Path $RootDir "infra"
 $FrontendDir = Join-Path $RootDir "frontend"
@@ -16,7 +16,7 @@ if (-not (Test-Path $OnnxPath)) {
 Write-Host "[1/6] Bootstrapping ECR repository..." -ForegroundColor Cyan
 Push-Location $InfraDir
 terraform init
-terraform apply -auto-approve -target=aws_ecr_repository.lambda
+terraform apply -auto-approve "-target=aws_ecr_repository.lambda" "-target=aws_ecr_lifecycle_policy.lambda_cleanup"
 $EcrUrl = (terraform output -raw ecr_repository_url).Trim()
 Pop-Location
 
@@ -44,8 +44,10 @@ Pop-Location
 Write-Host "[4/6] Uploading policy.onnx to s3://$ModelsBucket/models/v1/policy.onnx..." -ForegroundColor Cyan
 aws s3 cp $OnnxPath "s3://$ModelsBucket/models/v1/policy.onnx" --region $Region
 
-# 5. Update Lambda code if image digest changed
-Write-Host "[5/6] Refreshing Lambda functions with latest ECR image..." -ForegroundColor Cyan
+# 5. Wait for Lambda functions to become active and refresh with latest ECR image
+Write-Host "[5/6] Waiting for Lambda functions and refreshing latest ECR image..." -ForegroundColor Cyan
+aws lambda wait function-active-v2 --function-name pricegym-api --region $Region
+aws lambda wait function-active-v2 --function-name pricegym-repricer --region $Region
 aws lambda update-function-code --function-name pricegym-api --image-uri "${EcrUrl}:latest" --region $Region | Out-Null
 aws lambda update-function-code --function-name pricegym-repricer --image-uri "${EcrUrl}:latest" --region $Region | Out-Null
 

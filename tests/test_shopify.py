@@ -227,3 +227,33 @@ def test_repricer_lambda_handler(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result["mode"] == "demo"
     assert result["processed"] == 3
     assert len(fresh_store.list_audit_records()) == 3
+
+
+def test_shopify_client_oauth_client_credentials_exchange() -> None:
+    """Verify Dev Dashboard Client ID + Secret automatically fetches and caches a 24h token."""
+    oauth_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal oauth_calls
+        if str(request.url).endswith("/admin/oauth/access_token"):
+            oauth_calls += 1
+            return httpx.Response(
+                200,
+                json={"access_token": "shpua_fresh_token", "expires_in": 86400},
+            )
+        assert request.headers["X-Shopify-Access-Token"] == "shpua_fresh_token"
+        return httpx.Response(200, json={"data": {"products": {"edges": []}}})
+
+    transport = httpx.MockTransport(handler)
+    with httpx.Client(transport=transport) as http_client:
+        client = ShopifyClient(
+            store_domain="pricegym-apscgoym.myshopify.com",
+            client_id="my_client_id",
+            client_secret="my_client_secret",
+            http_client=http_client,
+        )
+        assert client.mode == "live"
+        assert client.fetch_products() == []
+        assert client.fetch_products() == []
+        # Token should be cached across both calls
+        assert oauth_calls == 1
