@@ -161,3 +161,69 @@ def test_shopify_client_live_graphql_mocked() -> None:
             products[0].product_id, products[0].variant_id, 75.25
         )
         assert result["productVariants"][0]["price"] == "75.25"
+
+def test_reprice_single_product_shadow_vs_live(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify shadow_mode skips Shopify mutation while live mode applies the guarded price."""
+    from price_gym.api.schemas import PricingResponse
+    from price_gym.shopify.repricer import reprice_single_product
+    from price_gym.storage.store import StateStore
+
+    class _StubPricingService:
+        min_price = 20.0
+        max_price = 100.0
+        model_version = "test-v1"
+
+        def predict_price(self, _req: object) -> PricingResponse:
+            return PricingResponse(
+                recommended_price=68.0,
+                expected_margin_per_unit=43.0,
+                inference_latency_ms=0.02,
+                model_version="test-v1",
+            )
+
+    client = ShopifyClient(store_domain="", admin_token="")
+    store = StateStore(table_name=None)
+    sku = client.fetch_products()[0]
+    original_price = sku.current_price
+
+    # Shadow mode ON (default): price must NOT change on Shopify
+    updated_shadow, audit_shadow = reprice_single_product(
+        product=sku,
+        pricing_service=_StubPricingService(),  # type: ignore[arg-type]
+        shopify_client=client,
+        state_store=store,
+    )
+    assert audit_shadow.status == "SHADOW_LOGGED"
+    assert updated_shadow.current_price == pytest.approx(original_price)
+    assert client.fetch_products()[0].current_price == pytest.approx(original_price)
+
+    # Shadow mode OFF: price MUST update on Shopify
+    store.save_guardrail_config(
+        GuardrailConfig(shadow_mode=False, min_margin_pct=0.15, max_daily_change_pct=0.20)
+    )
+    updated_live, audit_live = reprice_single_product(
+        product=sku,
+        pricing_service=_StubPricingService(),  # type: ignore[arg-type]
+        shopify_client=client,
+        state_store=store,
+    )
+    assert audit_live.status == "APPLIED"
+    assert updated_live.current_price == pytest.approx(68.0)
+    assert client.fetch_products()[0].current_price == pytest.approx(68.0)
+
+
+def test_repricer_lambda_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify EventBridge lambda_handler processes all catalog SKUs and returns 200."""
+    from price_gym.shopify import repricer
+    from price_gym.storage.store import StateStore
+
+    fresh_client = ShopifyClient(store_domain="", admin_token="")
+    fresh_store = StateStore(table_name=None)
+    monkeypatch.setattr(repricer, "get_shopify_client", lambda: fresh_client)
+    monkeypatch.setattr(repricer, "get_state_store", lambda: fresh_store)
+
+    result = repricer.lambda_handler({"source": "aws.events"}, None)
+    assert result["statusCode"] == 200
+    assert result["mode"] == "demo"
+    assert result["processed"] == 3
+    assert len(fresh_store.list_audit_records()) == 3

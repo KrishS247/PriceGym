@@ -365,3 +365,10 @@ def simulate_flash_sale(
         audit_record=audit_record,
         cooldown_seconds=30,
     )
+
+try:
+    from mangum import Mangum
+
+    handler = Mangum(app, lifespan="auto")
+except ImportError:
+    handler = None
