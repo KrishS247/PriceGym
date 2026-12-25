@@ -49,6 +49,9 @@ def ensure_onnx_model(tmp_path_factory: pytest.TempPathFactory) -> None:
         dynamo=False,
     )
     pricing_service.model_path = tmp_onnx
+    import os
+
+    os.environ["PRICEGYM_ONNX_PATH"] = str(tmp_onnx)
     pricing_service.load()
 
 

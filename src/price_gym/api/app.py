@@ -195,8 +195,10 @@ pricing_service = ONNXPricingService(model_path=_default_onnx_path())
 async def lifespan(app: FastAPI):
     """Load ONNX Runtime session on FastAPI startup."""
     if not os.environ.get("S3_MODEL_BUCKET"):
-        pricing_service.model_path = _default_onnx_path()
-    pricing_service.load()
+        if os.environ.get("PRICEGYM_ONNX_PATH") or not pricing_service.model_path.exists():
+            pricing_service.model_path = _default_onnx_path()
+    if pricing_service.session is None:
+        pricing_service.load()
     yield
 
 
