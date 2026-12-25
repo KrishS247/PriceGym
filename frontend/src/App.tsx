@@ -164,7 +164,7 @@ export default function App() {
         )}
 
         {activeTab === "sandbox" && <SandboxTab />}
-        {activeTab === "simulator" && <SimulatorTab />}
+        {activeTab === "simulator" && <SimulatorTab darkMode={darkMode} />}
         {activeTab === "shopify" && <ShopifyTab />}
       </main>
     </div>
