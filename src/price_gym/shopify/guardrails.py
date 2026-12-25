@@ -6,6 +6,9 @@ from dataclasses import dataclass, field
 
 from price_gym.api.schemas import GuardrailConfig
 
+from typing import Literal
+
+
 
 @dataclass(frozen=True)
 class GuardrailDecision:
@@ -14,7 +17,7 @@ class GuardrailDecision:
     raw_price: float
     final_price: float
     clamped: bool
-    status_if_applied: str
+    status_if_applied: Literal["APPLIED", "SHADOW_LOGGED"]
     notes: list[str] = field(default_factory=list)
 
 
@@ -77,7 +80,9 @@ def apply_guardrails(
         )
 
     final_price = round(float(candidate), 2)
-    status = "SHADOW_LOGGED" if config.shadow_mode else "APPLIED"
+    status: Literal["APPLIED", "SHADOW_LOGGED"] = (
+        "SHADOW_LOGGED" if config.shadow_mode else "APPLIED"
+    )
     if config.shadow_mode:
         notes.append("Shadow mode active: recommendation logged without mutating Shopify.")
 
