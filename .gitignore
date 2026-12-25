@@ -9,11 +9,33 @@ dist/
 *.egg-info/
 .eggs/
 
-# Virtual environments
+# Virtual environments & type-checker configs
 .venv/
 venv/
 env/
 pyrightconfig.json
+
+# Secrets & environment files (NEVER commit real keys/tokens)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.secret
+
+# Terraform state & variable overrides (may contain AWS/Shopify secrets)
+infra/.terraform/
+infra/*.tfstate
+infra/*.tfstate.*
+infra/*.tfvars
+infra/crash.log
+
+# Frontend dependencies & build outputs
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
 
 # Pytest & coverage
 .pytest_cache/
@@ -31,4 +53,3 @@ artifacts/models/
 .idea/
 .DS_Store
 Thumbs.db
-

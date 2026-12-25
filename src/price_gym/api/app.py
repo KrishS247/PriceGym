@@ -11,48 +11,10 @@ from typing import Any
 import numpy as np
 import onnxruntime as ort
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
 
+from price_gym.api.schemas import HealthResponse, PricingRequest, PricingResponse
 from price_gym.envs.pricing_env import load_yaml_config
 from price_gym.utils.demand import compute_cyclical_time_features
-
-
-class PricingRequest(BaseModel):
-    """Input payload representing current SKU inventory, market, and time state."""
-
-    current_inventory: int = Field(..., ge=0, description="Remaining units in stock.")
-    initial_inventory: int = Field(
-        500, gt=0, description="Initial seasonal stock allocation."
-    )
-    current_day: int = Field(
-        ..., ge=0, description="Current day index in the selling season."
-    )
-    episode_days: int = Field(
-        90, gt=0, description="Total days in the selling season."
-    )
-    prev_price: float = Field(..., gt=0.0, description="Previous day's SKU price ($).")
-    comp_price: float = Field(
-        ..., gt=0.0, description="Competitor's current SKU price ($)."
-    )
-    rolling_7d_demand: float = Field(
-        ..., ge=0.0, description="7-day rolling average daily units sold."
-    )
-
-
-class PricingResponse(BaseModel):
-    """Real-time pricing recommendation and telemetry response."""
-
-    recommended_price: float
-    expected_margin_per_unit: float
-    inference_latency_ms: float
-
-
-class HealthResponse(BaseModel):
-    """Service and ONNX Runtime model health status."""
-
-    status: str
-    model_loaded: bool
-    model_path: str
 
 
 class ONNXPricingService:
